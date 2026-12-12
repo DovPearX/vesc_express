@@ -2106,6 +2106,10 @@ static lbm_value ext_enable_event(lbm_value *args, lbm_uint argn) {
 		event_bms_force_bal_en = en;
 	} else if (name == sym_bms_zero_ofs) {
 		event_bms_zero_ofs_en = en;
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+	} else if (name == sym_event_usb_rx) {
+		comm_usb_set_raw(en);
+#endif
 	} else {
 		return ENC_SYM_EERROR;
 	}
@@ -6234,6 +6238,39 @@ static lbm_value ext_connected_ble(lbm_value *args, lbm_uint argn) {
 	return comm_ble_is_connected() ? ENC_SYM_TRUE : ENC_SYM_NIL;
 }
 
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+static lbm_value ext_usb_write(lbm_value *args, lbm_uint argn) {
+	if (argn != 1) {
+		return ENC_SYM_EERROR;
+	}
+
+	unsigned int sent;
+	lbm_array_header_t *array = lbm_dec_array_header(args[0]);
+	if (array) {
+		sent = comm_usb_write_raw((uint8_t*)array->data, array->size);
+	} else if (lbm_is_cons(args[0])) {
+		uint8_t buf[50];
+		unsigned int len = 0;
+		lbm_value curr = args[0];
+		while (lbm_is_cons(curr)) {
+			if (len == sizeof(buf) || !lbm_is_number(lbm_car(curr))) {
+				return ENC_SYM_EERROR;
+			}
+			buf[len++] = lbm_dec_as_u32(lbm_car(curr));
+			curr = lbm_cdr(curr);
+		}
+		if (curr != ENC_SYM_NIL) {
+			return ENC_SYM_EERROR;
+		}
+		sent = comm_usb_write_raw(buf, len);
+	} else {
+		return ENC_SYM_EERROR;
+	}
+
+	return sent ? lbm_enc_i(sent) : ENC_SYM_NIL;
+}
+#endif
+
 static lbm_value ext_connected_usb(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	#if SOC_USB_SERIAL_JTAG_SUPPORTED
@@ -7300,6 +7337,12 @@ void lispif_load_vesc_extensions(bool main_found) {
 
 #if CONFIG_BT_NIMBLE_ENABLED
 	lispif_load_ble_extensions(backup.config.ble_mode_lbm);
+#endif
+
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+	if (!main_found) {
+		lbm_add_extension("usb-write", ext_usb_write);
+	}
 #endif
 
 	lbm_set_dynamic_load_callback(dynamic_loader);

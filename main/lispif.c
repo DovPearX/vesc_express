@@ -24,6 +24,7 @@
 #include "main.h"
 #include "lispif.h"
 #include "commands.h"
+#include "comm_usb.h"
 #include "buffer.h"
 #include "lispbm.h"
 #include "mempools.h"
@@ -845,6 +846,11 @@ void lispif_stop(void) {
 	}
 	repl_cid = -1;
 	repl_cid_for_buffer = -1;
+
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+	// The old script can re-enable RAW until the evaluator has stopped.
+	comm_usb_set_raw(false);
+#endif
 
 	lispif_unlock_lbm();
 }

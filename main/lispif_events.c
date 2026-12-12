@@ -1,3 +1,5 @@
+#include "hw.h"
+#include "soc/soc_caps.h"
 #include "stdbool.h"
 #include "lbm_types.h"
 #include "symrepr.h"
@@ -38,6 +40,9 @@ lbm_uint sym_bms_bal_ovr = 0;
 lbm_uint sym_bms_reset_cnt = 0;
 lbm_uint sym_bms_force_bal = 0;
 lbm_uint sym_bms_zero_ofs = 0;
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+lbm_uint sym_event_usb_rx = 0;
+#endif
 
 void lispif_events_load_symbols() {
     lbm_add_symbol_const("event-can-sid", &sym_event_can_sid);
@@ -56,4 +61,7 @@ void lispif_events_load_symbols() {
 	lbm_add_symbol_const("event-bms-reset-cnt", &sym_bms_reset_cnt);
 	lbm_add_symbol_const("event-bms-force-bal", &sym_bms_force_bal);
 	lbm_add_symbol_const("event-bms-zero-ofs", &sym_bms_zero_ofs);
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+	lbm_add_symbol_const("event-usb-rx", &sym_event_usb_rx);
+#endif
 }

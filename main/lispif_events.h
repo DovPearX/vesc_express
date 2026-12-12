@@ -34,5 +34,8 @@ extern lbm_uint sym_bms_bal_ovr;
 extern lbm_uint sym_bms_reset_cnt;
 extern lbm_uint sym_bms_force_bal;
 extern lbm_uint sym_bms_zero_ofs;
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+extern lbm_uint sym_event_usb_rx;
+#endif
 
 void lispif_events_load_symbols();
