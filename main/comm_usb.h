@@ -20,7 +20,14 @@
 #ifndef MAIN_COMM_USB_H_
 #define MAIN_COMM_USB_H_
 
+#include <stdbool.h>
+
 void comm_usb_init(void);
 void comm_usb_send_packet(unsigned char *data, unsigned int len);
+
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+void comm_usb_set_raw(bool enabled);
+unsigned int comm_usb_write_raw(const unsigned char *data, unsigned int len);
+#endif
 
 #endif /* MAIN_COMM_USB_H_ */

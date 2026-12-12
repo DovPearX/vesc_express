@@ -18,6 +18,10 @@
     */
 
 #include <string.h>
+#ifdef HW_HEADER
+#include "hw.h"
+#include "soc/soc_caps.h"
+#endif
 #include "packet.h"
 #include "crc.h"
 
@@ -72,6 +76,14 @@ void packet_send_packet(unsigned char *data, unsigned int len, PACKET_STATE_t *s
 		state->send_func(state->tx_buffer, b_ind);
 	}
 }
+
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+int packet_try_decode(unsigned char *buffer, unsigned int len,
+		void (*process_func)(unsigned char *data, unsigned int len)) {
+	int bytes_left;
+	return try_decode_packet(buffer, len, process_func, &bytes_left, NULL, NULL);
+}
+#endif
 
 void packet_process_byte(uint8_t rx_data, PACKET_STATE_t *state) {
 	unsigned int data_len = state->rx_write_ptr - state->rx_read_ptr;

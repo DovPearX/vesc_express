@@ -24,6 +24,7 @@
 #include "main.h"
 #include "lispif.h"
 #include "commands.h"
+#include "comm_usb.h"
 #include "buffer.h"
 #include "lispbm.h"
 #include "mempools.h"
@@ -35,6 +36,10 @@
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+#include "usb/lispif_usb_extensions.h"
+#endif
 
 #ifdef HW_USE_NAV
 #include "lispif_nav_extensions.h"
@@ -816,6 +821,9 @@ static void done_callback(eval_context_t *ctx) {
 
 void lispif_stop(void) {
 	if (!lisp_thd_running) {
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+		lispif_usb_stop();
+#endif
 		return;
 	}
 
@@ -824,7 +832,11 @@ void lispif_stop(void) {
 	lispif_lock_lbm();
 
 	lbm_kill_eval();
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+	int timeout = 6000;
+#else
 	int timeout = 2000;
+#endif
 	while (lisp_thd_running) {
 		lbm_kill_eval();
 		vTaskDelay(1 / portTICK_PERIOD_MS);
@@ -845,6 +857,14 @@ void lispif_stop(void) {
 	}
 	repl_cid = -1;
 	repl_cid_for_buffer = -1;
+
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+	// The old script can re-enable RAW until the evaluator has stopped.
+	comm_usb_set_raw(false);
+#endif
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+	lispif_usb_stop();
+#endif
 
 	lispif_unlock_lbm();
 }
@@ -973,6 +993,12 @@ bool lispif_restart(bool print, bool load_code) {
 
 			ext_load_callbacks[i](main_found);
 		}
+
+#ifdef CONFIG_TINYUSB_CDC_ENABLED
+		if (!main_found) {
+			lispif_load_usb_extensions();
+		}
+#endif
 
 		// Bundled imports are now bound lazily by ext_import (import extension)
 		// each time an (import "path" 'sym) line actually evaluates, instead

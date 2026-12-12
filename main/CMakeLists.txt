@@ -106,6 +106,11 @@ set(COMPONENT_SRCS
 "lowzip/lowzip.c"
 )
 
+if(CONFIG_TINYUSB_CDC_ENABLED AND CONFIG_SOC_USB_UTMI_PHY_NUM GREATER 0 AND
+   (CONFIG_IDF_TARGET_ESP32S31 OR CONFIG_IDF_TARGET_ESP32P4))
+    list(APPEND COMPONENT_SRCS "usb/lispif_usb_extensions.c")
+endif()
+
 if(CONFIG_BT_NIMBLE_ENABLED)
     list(APPEND COMPONENT_SRCS
         "ble/lispif_ble_extensions.c"

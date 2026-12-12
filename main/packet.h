@@ -50,4 +50,10 @@ void packet_reset(PACKET_STATE_t *state);
 void packet_process_byte(uint8_t rx_data, PACKET_STATE_t *state);
 void packet_send_packet(unsigned char *data, unsigned int len, PACKET_STATE_t *state);
 
+#if defined(HW_USE_USB_RAW) && SOC_USB_SERIAL_JTAG_SUPPORTED
+// Returns frame size, -1 for invalid data or -2 for an incomplete frame.
+int packet_try_decode(unsigned char *buffer, unsigned int len,
+		void (*process_func)(unsigned char *data, unsigned int len));
+#endif
+
 #endif /* PACKET_H_ */
