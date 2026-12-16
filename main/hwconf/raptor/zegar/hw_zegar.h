@@ -18,6 +18,7 @@
 #define DISP_CS                     10
 #define DISP_RESET                  4   // RST
 #define DISP_DC                     5
+#define GC9A01_X_OFFSET             3   // Pixels to the right of the panel center
 
 // Functions
 void hw_init(void);

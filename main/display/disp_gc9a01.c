@@ -22,9 +22,14 @@
 #include "soc/gpio_reg.h"
 
 #include "disp_gc9a01.h"
+#include "hw.h"
 #include "hwspi.h"
 #include "lispif.h"
 #include "lispbm.h"
+
+#ifndef GC9A01_X_OFFSET
+#define GC9A01_X_OFFSET 0
+#endif
 
 static int display_width = 240;
 static int display_height = 240;
@@ -86,73 +91,16 @@ static uint16_t to_disp_color(uint32_t rgb) {
 	return color_high | (((uint16_t)color_low) << 8);
 }
 
-static void blast_indexed2(image_buffer_t *img, color_t *colors) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
-	uint8_t *data = img->data;
-	int num_pix = img->width * img->height;
-
-	for (int i = 0; i < num_pix; i++) {
-		int byte = i >> 3;
-		int bit = 7 - (i & 0x7);
-		int color_ind = (data[byte] & (1 << bit)) >> bit;
-
-		uint16_t c = to_disp_color(
-				COLOR_TO_RGB888(colors[color_ind], i % img->width, i / img->width));
+static void blast_indexed_row(image_buffer_t *img, color_t *colors, int y, int first, int end) {
+	for (int x = first; x < end; x++) {
+		uint32_t index = getpixel(img, x, y);
+		uint16_t c = to_disp_color(COLOR_TO_RGB888(colors[index], x, y));
 		hwspi_data_stream_write((uint8_t)c);
 		hwspi_data_stream_write((uint8_t)(c >> 8));
 	}
-
-	hwspi_data_stream_finish();
 }
 
-static void blast_indexed4(image_buffer_t *img, color_t *colors) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
-	uint8_t *data = img->data;
-	int num_pix = img->width * img->height;
-
-	for (int i = 0; i < num_pix; i++) {
-		int byte = i >> 2;
-		int bit = (3 - (i & 0x03)) * 2;
-		int color_ind = (data[byte] & (0x03 << bit)) >> bit;
-
-		uint16_t c = to_disp_color(
-				COLOR_TO_RGB888(colors[color_ind], i % img->width, i / img->width));
-		hwspi_data_stream_write((uint8_t)c);
-		hwspi_data_stream_write((uint8_t)(c >> 8));
-	}
-
-	hwspi_data_stream_finish();
-}
-
-static void blast_indexed16(image_buffer_t *img, color_t *colors) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
-	uint8_t *data = img->data;
-	int num_pix = img->width * img->height;
-
-	for (int i = 0; i < num_pix; i++) {
-		int byte = i >> 1;
-		int bit = (1 - (i & 0x01)) * 4;
-		int color_ind = (data[byte] & (0x0F << bit)) >> bit;
-
-		uint16_t c = to_disp_color(
-				COLOR_TO_RGB888(colors[color_ind], i % img->width, i / img->width));
-		hwspi_data_stream_write((uint8_t)c);
-		hwspi_data_stream_write((uint8_t)(c >> 8));
-	}
-
-	hwspi_data_stream_finish();
-}
-
-static void blast_rgb332(uint8_t *data, uint32_t num_pix) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
+static void blast_rgb332(const uint8_t *data, uint32_t num_pix) {
 	for (uint32_t i = 0; i < num_pix; i++) {
 		uint8_t pix = data[i];
 		uint32_t r = (uint32_t)((pix >> 5) & 0x7);
@@ -163,34 +111,16 @@ static void blast_rgb332(uint8_t *data, uint32_t num_pix) {
 		hwspi_data_stream_write((uint8_t)disp);
 		hwspi_data_stream_write((uint8_t)(disp >> 8));
 	}
-
-	hwspi_data_stream_finish();
 }
 
-static void blast_rgb565(uint8_t *data, uint32_t num_pix) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
+static void blast_rgb565(const uint8_t *data, uint32_t num_pix) {
 	for (uint32_t i = 0; i < num_pix; i++) {
-		uint16_t pix = (((uint16_t)data[2 * i]) << 8) | ((uint16_t)data[2 * i + 1]);
-
-		uint32_t r = (uint32_t)(pix >> 11);
-		uint32_t g = (uint32_t)((pix >> 5) & 0x3F);
-		uint32_t b = (uint32_t)(pix & 0x1F);
-		uint32_t rgb888 = r << (16 + 3) | g << (8 + 2) | b << 3;
-		uint16_t disp = to_disp_color(rgb888);
-
-		hwspi_data_stream_write((uint8_t)disp);
-		hwspi_data_stream_write((uint8_t)(disp >> 8));
+		hwspi_data_stream_write(data[2 * i]);
+		hwspi_data_stream_write(data[2 * i + 1]);
 	}
-
-	hwspi_data_stream_finish();
 }
 
-static void blast_rgb888(uint8_t *data, uint32_t num_pix) {
-	command_start(0x2C);
-	hwspi_data_stream_start();
-
+static void blast_rgb888(const uint8_t *data, uint32_t num_pix) {
 	for (uint32_t i = 0; i < num_pix; i++) {
 		uint32_t r = data[3 * i];
 		uint32_t g = data[3 * i + 1];
@@ -202,54 +132,63 @@ static void blast_rgb888(uint8_t *data, uint32_t num_pix) {
 		hwspi_data_stream_write((uint8_t)disp);
 		hwspi_data_stream_write((uint8_t)(disp >> 8));
 	}
-
-	hwspi_data_stream_finish();
 }
 
 bool disp_gc9a01_render_image(image_buffer_t *img, uint16_t x, uint16_t y, color_t *colors) {
-	uint16_t cs = x;
-	uint16_t ce = x + img->width - 1;
-	uint16_t ps = y;
-	uint16_t pe = y + img->height - 1;
-
-	if (ce >= display_width || pe >= display_height) {
+	if (!img->width || !img->height || x + img->width > display_width || y + img->height > display_height) {
 		return false;
 	}
 
+	bool indexed = img->fmt == indexed2 || img->fmt == indexed4 || img->fmt == indexed16;
+	if ((indexed && !colors) || (!indexed && img->fmt != rgb332 && img->fmt != rgb565 && img->fmt != rgb888)) {
+		return false;
+	}
+
+	// Clip the shifted window without changing the source stride or palette coordinates.
+	int dst_x = (int)x + GC9A01_X_OFFSET;
+	int first = dst_x < 0 ? -dst_x : 0;
+	int end = img->width;
+	if (dst_x + end > display_width) {
+		end = display_width - dst_x;
+	}
+	if (first >= end) {
+		return true;
+	}
+
+	uint16_t cs = dst_x + first;
+	uint16_t ce = dst_x + end - 1;
+	uint16_t pe = y + img->height - 1;
 	uint8_t col[4] = {cs >> 8, cs, ce >> 8, ce};
-	uint8_t row[4] = {ps >> 8, ps, pe >> 8, pe};
+	uint8_t row[4] = {y >> 8, y, pe >> 8, pe};
 
 	disp_gc9a01_command(0x2A, col, 4);
 	disp_gc9a01_command(0x2B, row, 4);
 
-	uint32_t num_pix = img->width * img->height;
-
 	hwspi_begin();
-	switch (img->fmt) {
-	case indexed2:
-		if (!colors) return false;
-		blast_indexed2(img, colors);
-		break;
-	case indexed4:
-		if (!colors) return false;
-		blast_indexed4(img, colors);
-		break;
-	case indexed16:
-		if (!colors) return false;
-		blast_indexed16(img, colors);
-		break;
-	case rgb332:
-		blast_rgb332(img->data, num_pix);
-		break;
-	case rgb565:
-		blast_rgb565(img->data, num_pix);
-		break;
-	case rgb888:
-		blast_rgb888(img->data, num_pix);
-		break;
-	default:
-		break;
+	command_start(0x2C);
+	hwspi_data_stream_start();
+	for (int sy = 0; sy < img->height; sy++) {
+		int start = sy * img->width + first;
+		switch (img->fmt) {
+		case indexed2:
+		case indexed4:
+		case indexed16:
+			blast_indexed_row(img, colors, sy, first, end);
+			break;
+		case rgb332:
+			blast_rgb332(img->data + start, end - first);
+			break;
+		case rgb565:
+			blast_rgb565(img->data + 2 * start, end - first);
+			break;
+		case rgb888:
+			blast_rgb888(img->data + 3 * start, end - first);
+			break;
+		default:
+			break;
+		}
 	}
+	hwspi_data_stream_finish();
 	hwspi_end();
 
 	return true;

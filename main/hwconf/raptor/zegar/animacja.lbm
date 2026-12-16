@@ -1,0 +1,57 @@
+; Zegar / GC9A01, 240 x 240. The white rim stays fixed for alignment.
+(disp-init)
+(def zgimg (img-buffer 'indexed4 240 240))
+(def zgstart (systime))
+(def zgframes 0)
+(def zgrun t)
+
+(defun zedge () {
+    ; Leave a 3 px margin for the panel offset applied by the driver.
+    (img-circle zgimg 120 120 117 1 '(thickness 5))
+    (img-circle zgimg 120 120 106 1 '(thickness 1))
+    (img-line zgimg 120 9 120 24 1 '(thickness 2))
+    (img-line zgimg 120 215 120 230 1 '(thickness 2))
+    (img-line zgimg 9 120 24 120 1 '(thickness 2))
+    (img-line zgimg 215 120 230 120 1 '(thickness 2))
+    (img-triangle zgimg 113 20 126 20 120 29 3 '(filled))
+})
+
+(defun zrot (rad angle shade) {
+    (looprange i 0 3 {
+        (var a (+ angle (* i 120)))
+        (img-arc zgimg 120 120 rad a (+ a 83) shade '(rounded) '(thickness 5))
+        (img-arc zgimg 120 120 rad (+ a 91) (+ a 99) 1 '(rounded) '(thickness 5))
+    })
+})
+
+(defun zcenter (tm) {
+    (var a (* 45.0 (mod tm 8.0)))
+    (var b (to-i (* 6.0 (sin (* tm 2.4)))))
+    (zrot (+ 78 b) a 2)
+    (zrot (- 55 b) (- 360 (* a 2.0)) 3)
+    (img-circle zgimg 120 120 (+ 29 b) 2 '(thickness 3))
+    (img-line zgimg 110 120 129 120 1 '(thickness 2))
+    (img-line zgimg 120 110 120 129 1 '(thickness 2))
+})
+
+(defun zanimate () {
+    (var tm (secs-since zgstart))
+    (var f (+ 0.5 (* 0.5 (sin (* tm 0.9)))))
+    (var pal (list 0 0xffffff
+                   (color-mix 0x00ffca 0x5588ff f)
+                   (color-mix 0xff5d10 0xff2582 f)))
+    (img-clear zgimg)
+    (zedge)
+    (zcenter tm)
+    (if (disp-render zgimg 0 0 pal)
+        (setq zgframes (+ zgframes 1)))
+})
+
+(defun zspin () {
+    (loopwhile zgrun {
+        (zanimate)
+        (sleep 0.014)
+    })
+})
+
+(def zgcid (spawn 256 zspin))
