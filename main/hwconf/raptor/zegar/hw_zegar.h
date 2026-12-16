@@ -1,7 +1,7 @@
 #ifndef MAIN_HWCONF_ZEGAR_H_
 #define MAIN_HWCONF_ZEGAR_H_
 
-#define HW_NAME                     "Zegar"
+#define HW_NAME                     "NX-PULSE"
 #define HW_TARGET                   "esp32c3"
 
 #define HW_INIT_HOOK()              hw_init()
