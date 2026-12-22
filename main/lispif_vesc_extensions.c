@@ -111,10 +111,6 @@
 	#error "Unsupported target"
 #endif
 
-// Declare native lib extension
-lbm_value ext_load_native_lib(lbm_value *args, lbm_uint argn);
-lbm_value ext_unload_native_lib(lbm_value *args, lbm_uint argn);
-
 typedef struct {
 	// BMS
 	lbm_uint v_tot;
@@ -1123,9 +1119,7 @@ static lbm_value ext_sysinfo(lbm_value *args, lbm_uint argn) {
 	} else if (compare_symbol(name, &syms_vesc.hw_type)) {
 		res = lbm_enc_sym(sym_hw_express);
 	} else if (compare_symbol(name, &syms_vesc.hw_target)) {
-		// Chip this firmware runs on, e.g. "esp32c3". Native libs only run
-		// on the chip they were built for, so multi-target packages use
-		// this to pick the right binary.
+		// Chip this firmware runs on, e.g. "esp32c3".
 		lbm_value lbm_res;
 		if (lbm_create_array(&lbm_res, strlen(CONFIG_IDF_TARGET) + 1)) {
 			lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(lbm_res);
@@ -7127,7 +7121,6 @@ static bool dynamic_loader(const char *str, const char **code) {
 }
 
 void lispif_load_vesc_extensions(bool main_found) {
-	lispif_stop_lib();
 	if (!i2c_mutex_init_done) {
 		i2c_mutex = xSemaphoreCreateMutex();
 		i2c_mutex_init_done = true;
@@ -7327,10 +7320,6 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("task-wdt-enable", ext_task_wdt_enable);
 		lbm_add_extension("task-wdt-disable", ext_task_wdt_disable);
 
-		// Native libraries
-		lbm_add_extension("load-native-lib", ext_load_native_lib);
-		lbm_add_extension("unload-native-lib", ext_unload_native_lib);
-
 		lispif_load_disp_extensions();
 		lispif_load_touch_extensions();
 
@@ -7485,8 +7474,6 @@ void lispif_disable_all_events(void) {
 		}
 		xSemaphoreGive(rmsg_mutex);
 	}
-
-	lispif_stop_lib();
 
 	event_can_sid_en = false;
 	event_can_eid_en = false;

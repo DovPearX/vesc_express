@@ -239,16 +239,6 @@ endif()
 
 file(WRITE "${sdkconfig_owner_file}" "${sdkconfig_board_key}")
 
-# Fixed-address section for the native library C interface table. The address
-# is target-specific and must match VESC_IF in main/c_libs/vesc_c_if.h.
-idf_build_get_property(LIBIF_IDF_TARGET IDF_TARGET)
-set(LIBIF_LD "${CMAKE_CURRENT_SOURCE_DIR}/main/linker_libif_${LIBIF_IDF_TARGET}.ld")
-if(NOT EXISTS ${LIBIF_LD})
-    message(FATAL_ERROR "No native lib interface linker script for target ${LIBIF_IDF_TARGET} (expected ${LIBIF_LD})")
-endif()
-target_link_libraries(${PROJECT_NAME}.elf PRIVATE "-T${LIBIF_LD}")
-set_property(TARGET ${PROJECT_NAME}.elf APPEND PROPERTY LINK_DEPENDS ${LIBIF_LD})
-
 # Fail the build if the built-in lispBM extensions exceed EXTENSION_STORAGE_SIZE.
 idf_build_get_property(lbm_ext_python PYTHON)
 idf_component_get_property(lbm_ext_main_lib main COMPONENT_LIB)

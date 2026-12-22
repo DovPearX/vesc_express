@@ -378,7 +378,6 @@ static void led_hw_teardown(void) {
 bool rgbled_init(int pin, unsigned int timing_preset) {
 	rgbled_state_init_once();
 
-	// Native libs reach this directly, so it cannot rely on the lisp wrapper.
 	if (!utils_gpio_is_valid(pin)) {
 		led_init_err = string_pin_invalid;
 		return false;

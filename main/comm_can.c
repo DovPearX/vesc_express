@@ -149,9 +149,6 @@ static can_rx_state_t can_rx_state;
 
 static volatile bool use_vesc_decoder = true;
 
-static bool (*sid_callback)(uint32_t id, uint8_t *data, uint8_t len) = 0;
-static bool (*eid_callback)(uint32_t id, uint8_t *data, uint8_t len) = 0;
-
 static void (*volatile fwd_send)(unsigned char *data, unsigned int len) = 0;
 static volatile TickType_t fwd_tick = 0;
 
@@ -931,20 +928,7 @@ static void process_task(void *arg) {
 
 			lispif_process_can(msg->identifier, msg->data, msg->data_length_code, msg->extd);
 
-			// Application RX callbacks (e.g. native lib). If the callback
-			// consumes the frame, skip the built-in VESC decoding.
-			bool consumed = false;
-			if (msg->extd) {
-				if (eid_callback) {
-					consumed = eid_callback(msg->identifier, msg->data, msg->data_length_code);
-				}
-			} else {
-				if (sid_callback) {
-					consumed = sid_callback(msg->identifier, msg->data, msg->data_length_code);
-				}
-			}
-
-			if (!consumed && use_vesc_decoder) {
+			if (use_vesc_decoder) {
 				if (!bms_process_can_frame(msg->identifier, msg->data, msg->data_length_code, msg->extd)) {
 					if (msg->extd) {
 						decode_msg(&can_decoder, msg, false);
@@ -1234,17 +1218,6 @@ void comm_can_transmit_eid(uint32_t id, const uint8_t *data, uint8_t len) {
 
 void comm_can_transmit_sid(uint32_t id, const uint8_t *data, uint8_t len) {
 	can_transmit(&can_state, id, data, len, false);
-}
-
-// Set a callback for received standard-ID CAN frames. The callback returns
-// true if it consumed the frame (skipping the built-in VESC decoding).
-void comm_can_set_sid_rx_callback(bool (*p_func)(uint32_t id, uint8_t *data, uint8_t len)) {
-	sid_callback = p_func;
-}
-
-// Set a callback for received extended-ID CAN frames. See above.
-void comm_can_set_eid_rx_callback(bool (*p_func)(uint32_t id, uint8_t *data, uint8_t len)) {
-	eid_callback = p_func;
 }
 
 /**

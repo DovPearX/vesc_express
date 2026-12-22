@@ -9,7 +9,6 @@ set(COMPONENT_SRCS
 "packet.c"
 "crc.c"
 "commands.c"
-"conf_custom.c"
 "terminal.c"
 "mempools.c"
 "log.c"
@@ -26,7 +25,6 @@ set(COMPONENT_SRCS
 "hwconf/hw.c"
 
 "lispif.c"
-"lispif_c_lib.c"
 "lispif_events.c"
 "lbm_vesc_utils.c"
 "lispif_vesc_extensions.c"

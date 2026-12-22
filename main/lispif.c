@@ -840,8 +840,6 @@ void lispif_stop(void) {
 		return;
 	}
 
-	lispif_stop_lib();
-
 	lispif_lock_lbm();
 
 	lbm_kill_eval();

@@ -17,9 +17,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-# Files that register extensions with runtime names (package ext- placeholders,
-# native libs). These use the package/user extension reserves.
-DYNAMIC_CALL_FILES = {"eval_cps.c", "lispif_c_lib.c", "extensions.c"}
+# Runtime extension names use the package/user extension reserves.
+DYNAMIC_CALL_FILES = {"eval_cps.c", "extensions.c"}
 
 CALL_RE = re.compile(r"\blbm_add_extension\s*\(")
 STRING_LIT_RE = re.compile(r'\s*((?:"(?:[^"\\]|\\.)*"\s*)+)')
