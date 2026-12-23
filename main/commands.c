@@ -21,7 +21,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <dirent.h>
+#include <stdlib.h>
 
 #include "comm_usb.h"
 #include "freertos/FreeRTOS.h"
@@ -51,10 +51,8 @@
 #include "packet.h"
 #include "buffer.h"
 #include "main.h"
-#include "crc.h"
 #include "comm_wifi.h"
-#include "log.h"
-#include "nmea.h"
+#include "lispif_storage_extensions.h"
 #include "lispif.h"
 #include "lbm_bc_format.h"
 #include "flash_helper.h"
@@ -63,9 +61,6 @@
 
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
-#include "esp_vfs_fat.h"
-#include "sdmmc_cmd.h"
-#include "esp_vfs.h"
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
 #include "esp_sleep.h"
@@ -76,9 +71,6 @@
 
 // Settings
 #define PRINT_BUFFER_SIZE	400
-
-// For double precision literals
-#define D(x) 						((double)x##L)
 
 // Private variables
 static SemaphoreHandle_t print_mutex;
@@ -514,306 +506,13 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		mempools_free_packet_buffer(send_buffer_global);
 	} break;
 
-	case COMM_FILE_LIST: {
-		int32_t ind = 0;
-		char *path = (char*)data + ind;
-		int path_len = strlen(path);
-		ind += path_len + 1;
-		char *from = (char*)data + ind;
-		ind += strlen(from);
-
-		uint8_t *send_buffer_global = mempools_get_packet_buffer();
-
-		ind = 0;
-		send_buffer_global[ind++] = packet_id;
-		send_buffer_global[ind++] = 0; // Has more
-
-		DIR *d;
-		struct dirent *dir;
-		bool from_found = strlen(from) == 0;
-
-		char path_full[path_len + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		d = opendir(path_full);
-		if (d) {
-			while ((dir = readdir(d)) != NULL) {
-				if (!from_found) {
-					if (strcmp(dir->d_name, from) == 0) {
-						from_found = true;
-						continue;
-					}
-				} else {
-					int len_f = strlen(dir->d_name);
-
-					if ((ind + len_f) < 400) {
-						send_buffer_global[ind++] = dir->d_type == DT_DIR;
-
-						char path_file[strlen(path_full) + strlen(dir->d_name) + 2];
-						strcpy(path_file, path_full);
-						strcat(path_file, "/");
-						strcat(path_file, dir->d_name);
-
-						size_t size = 0;
-						if (dir->d_type != DT_DIR) {
-							FILE *f = fopen(path_file, "r");
-							if (f) {
-								fseek(f, 0, SEEK_END);
-								size = ftell(f);
-								fclose(f);
-							}
-						} else {
-							DIR *d2 = opendir(path_file);
-							if (d2) {
-								struct dirent *dir2;
-								while ((dir2 = readdir(d2)) != NULL) {
-									size++;
-								}
-								closedir(d2);
-							}
-						}
-
-						buffer_append_int32(send_buffer_global, size, &ind);
-
-						strcpy((char*)send_buffer_global + ind, dir->d_name);
-						ind += len_f + 1;
-					} else {
-						send_buffer_global[1] = 1; // There are more files to list
-						break;
-					}
-				}
-			}
-			closedir(d);
-		}
-
-		reply_func(send_buffer_global, ind);
-		mempools_free_packet_buffer(send_buffer_global);
-	} break;
-
-	case COMM_FILE_READ: {
-		static FILE *f_last = 0;
-		static int32_t f_last_offset = 0;
-		static int32_t f_last_size = 0;
-		uint8_t *wifi_buffer = 0;
-
-		uint8_t *send_buffer = 0;
-		size_t send_size = 400;
-
-		void(*reply_func_raw)(unsigned char *data, unsigned int len) = 0;
-		if (reply_func == comm_wifi_send_packet_local) {
-			reply_func_raw = comm_wifi_send_raw_local;
-		} else if (reply_func == comm_wifi_send_packet_hub) {
-			reply_func_raw = comm_wifi_send_raw_hub;
-		}
-
-		if (reply_func_raw) {
-			const int wifi_buffer_size = 4000;
-			wifi_buffer = malloc(wifi_buffer_size);
-			if (wifi_buffer) {
-				send_buffer = wifi_buffer + 3;
-				send_size = wifi_buffer_size - 100;
-			} else {
-				reply_func_raw = 0;
-				send_buffer = mempools_get_packet_buffer();
-			}
-		} else {
-			send_buffer = mempools_get_packet_buffer();
-		}
-
-		int32_t ind = 0;
-		char *path = (char*)data + ind;
-		int path_len = strlen(path);
-		ind += path_len + 1;
-		int32_t offset = buffer_get_int32(data, &ind);
-
-		char path_full[path_len + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		ind = 0;
-		send_buffer[ind++] = packet_id;
-		buffer_append_int32(send_buffer, offset, &ind);
-
-		if (!f_last || f_last_offset != offset) {
-			if (f_last) {
-				fclose(f_last);
-			}
-
-			f_last = fopen(path_full, "r");
-			if (f_last) {
-				fseek(f_last, 0, SEEK_END);
-				f_last_size = ftell(f_last);
-				fseek(f_last, offset, SEEK_SET);
-				f_last_offset = offset;
-			}
-		}
-
-		if (f_last) {
-			buffer_append_int32(send_buffer, f_last_size, &ind);
-			int32_t rd = read(fileno(f_last), send_buffer + ind, send_size);
-			ind += rd;
-			f_last_offset += rd;
-
-			if (f_last_offset == f_last_size) {
-				fclose(f_last);
-				f_last = 0;
-			}
-		} else {
-			buffer_append_int32(send_buffer, 0, &ind);
-		}
-
-		if (reply_func_raw) {
-			unsigned short crc = crc16(send_buffer, ind);
-
-			if (ind > 255) {
-				wifi_buffer[0] = 3;
-				wifi_buffer[1] = ind >> 8;
-				wifi_buffer[2] = ind & 0xFF;
-				ind += 3;
-				wifi_buffer[ind++] = (uint8_t)(crc >> 8);
-				wifi_buffer[ind++] = (uint8_t)(crc & 0xFF);
-				wifi_buffer[ind++] = 3;
-				reply_func_raw(wifi_buffer, ind);
-			} else {
-				wifi_buffer[1] = 2;
-				wifi_buffer[2] = ind & 0xFF;
-				ind += 3;
-				wifi_buffer[ind++] = (uint8_t)(crc >> 8);
-				wifi_buffer[ind++] = (uint8_t)(crc & 0xFF);
-				wifi_buffer[ind++] = 3;
-				reply_func_raw(wifi_buffer + 1, ind - 1);
-			}
-
-			free(wifi_buffer);
-		} else {
-			reply_func(send_buffer, ind);
-			mempools_free_packet_buffer(send_buffer);
-		}
-	} break;
-
-	case COMM_FILE_WRITE: {
-		static FILE *f_last = 0;
-		static int32_t f_last_offset = 0;
-
-		int32_t ind = 0;
-		char *path = (char*)data + ind;
-		int path_len = strlen(path);
-		ind += path_len + 1;
-		int32_t offset = buffer_get_int32(data, &ind);
-		int32_t size = buffer_get_int32(data, &ind);
-
-		char path_full[path_len + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		bool ok = false;
-
-		if (offset == 0) {
-			if (f_last) {
-				fclose(f_last);
-			}
-
-			f_last = fopen(path_full, "w");
-			f_last_offset = 0;
-		}
-
-		if (f_last) {
-			if (f_last_offset == offset) {
-				ok = (len - ind) == fwrite(data + ind, 1, len - ind, f_last);
-				if (ok) {
-					f_last_offset += len - ind;
-				} else {
-					fclose(f_last);
-					f_last = 0;
-				}
-			} else {
-				// This was probably a retry if this is true, although that is not a safe assumption
-				if (f_last_offset - (len - ind) == offset) {
-					ok = true;
-				}
-			}
-		}
-
-		if (f_last && f_last_offset == size) {
-			fclose(f_last);
-			f_last = 0;
-		}
-
-		ind = 0;
-		uint8_t send_buffer[50];
-		send_buffer[ind++] = packet_id;
-		buffer_append_int32(send_buffer, offset, &ind);
-		send_buffer[ind++] = ok;
-		reply_func(send_buffer, ind);
-	} break;
-
-	case COMM_FILE_MKDIR: {
-		int32_t ind = 0;
-		char *path = (char*)data + ind;
-		int path_len = strlen(path);
-		ind += path_len + 1;
-
-		char path_full[path_len + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		ind = 0;
-		uint8_t send_buffer[50];
-		send_buffer[ind++] = packet_id;
-		send_buffer[ind++] = mkdir(path_full, 0775) == 0;
-		reply_func(send_buffer, ind);
-	} break;
-
-	case COMM_FILE_REMOVE: {
-		int32_t ind = 0;
-		char *path = (char*)data + ind;
-		int path_len = strlen(path);
-		ind += path_len + 1;
-
-		char path_full[path_len + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		ind = 0;
-		uint8_t send_buffer[50];
-		send_buffer[ind++] = packet_id;
-		send_buffer[ind++] = utils_rmtree(path_full);
-		reply_func(send_buffer, ind);
-	} break;
-
-	case COMM_LOG_START:
-	case COMM_LOG_STOP:
-	case COMM_LOG_CONFIG_FIELD:
-	case COMM_LOG_DATA_F32:
-	case COMM_LOG_DATA_F64: {
-		log_process_packet(data - 1, len + 1);
-	} break;
-
-	case COMM_GET_GNSS: {
-		int32_t ind = 0;
-		uint32_t mask = buffer_get_uint16(data, &ind);
-
-		nmea_state_t *g = nmea_get_state();
-
-		ind = 0;
-		uint8_t send_buffer[80];
-		send_buffer[ind++] = packet_id;
-		buffer_append_uint32(send_buffer, mask, &ind);
-
-		if (mask & ((uint32_t)1 << 0)) { buffer_append_double64(send_buffer, g->gga.lat, D(1e16), &ind); }
-		if (mask & ((uint32_t)1 << 1)) { buffer_append_double64(send_buffer, g->gga.lon, D(1e16), &ind); }
-		if (mask & ((uint32_t)1 << 2)) { buffer_append_float32_auto(send_buffer, g->gga.height, &ind); }
-		if (mask & ((uint32_t)1 << 3)) { buffer_append_float32_auto(send_buffer, g->rmc.speed, &ind); }
-		if (mask & ((uint32_t)1 << 4)) { buffer_append_float32_auto(send_buffer, g->gga.h_dop, &ind); }
-		if (mask & ((uint32_t)1 << 5)) { buffer_append_int32(send_buffer, g->gga.ms_today, &ind); }
-		if (mask & ((uint32_t)1 << 6)) { buffer_append_int16(send_buffer, g->rmc.yy, &ind); }
-		if (mask & ((uint32_t)1 << 7)) { send_buffer[ind++] = g->rmc.mo; }
-		if (mask & ((uint32_t)1 << 8)) { send_buffer[ind++] = g->rmc.dd; }
-		if (mask & ((uint32_t)1 << 9)) { buffer_append_float32_auto(send_buffer, -1, &ind); } // TODO: Store update time
-
-		reply_func(send_buffer, ind);
-	} break;
+	case COMM_FILE_LIST:
+	case COMM_FILE_READ:
+	case COMM_FILE_WRITE:
+	case COMM_FILE_MKDIR:
+	case COMM_FILE_REMOVE:
+		storage_process_cmd(data - 1, len + 1, reply_func);
+		break;
 
 	case COMM_LISP_SET_RUNNING:
 	case COMM_LISP_GET_STATS:

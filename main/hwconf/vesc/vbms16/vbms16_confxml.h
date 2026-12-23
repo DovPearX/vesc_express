@@ -8,10 +8,10 @@
 #include <stdbool.h>
 
 // Constants
-#define DATA_MAIN_CONFIG_T__SIZE		6961
+#define DATA_MAIN_CONFIG_T__SIZE		6891
 
 // Variables
-extern uint8_t data_main_config_t_[];
+extern const uint8_t data_main_config_t_[];
 
 // VBMS16_CONFXML_H_
 #endif

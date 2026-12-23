@@ -47,8 +47,6 @@
 #include "crc.h"
 #include "packet.h"
 #include "commands.h"
-#include "nmea.h"
-#include "ublox.h"
 #include "lispif.h"
 #include "bms.h"
 #include "utils.h"
@@ -119,15 +117,17 @@ static DRAM_ATTR can_state_t can2_state;
 static volatile bool init_done = false;
 static volatile bool sem_init_done = false;
 static volatile bool proc_started = false;
+#ifdef HW_CAN_STATUS_ADC0
 static volatile bool stop_threads = false;
 static volatile bool status_running = false;
+static SemaphoreHandle_t status_sem;
+#endif
 
 static SemaphoreHandle_t ping_sem;
 // Held for a whole ping, so that pings from different tasks, e.g. a CAN scan
 // and LispBM, don't share ping_id and ping_sem.
 static SemaphoreHandle_t ping_mutex;
 static SemaphoreHandle_t proc_sem;
-static SemaphoreHandle_t status_sem;
 static volatile HW_TYPE ping_hw_last = HW_TYPE_VESC;
 // The CAN ID comm_can_ping waits for a pong from, or -1 when not pinging.
 static volatile int ping_id = -1;
@@ -557,87 +557,6 @@ static void decode_msg(const can_decoder_t *dec, can_message_t *msg, bool is_rep
 		}
 	} break;
 
-	case CAN_PACKET_GNSS_TIME: {
-		if (ublox_init_ok()) {
-			break;
-		}
-
-		nmea_state_t *s = nmea_get_state();
-
-		s->gga.ms_today = buffer_get_int32(data8, &ind);
-		s->rmc.yy = buffer_get_int16(data8, &ind);
-		s->rmc.mo = data8[ind++];
-		s->rmc.dd = data8[ind++];
-
-		int ms = s->gga.ms_today % 1000;
-		int ss = (s->gga.ms_today / 1000) % 60;
-		int mm = (s->gga.ms_today / 1000 / 60) % 60;
-		int hh = (s->gga.ms_today / 1000 / 60 / 60) % 24;
-
-		s->rmc.hh = hh;
-		s->rmc.mm = mm;
-		s->rmc.ss = ss;
-		s->rmc.ms = ms;
-
-		s->gga_cnt++;
-		s->rmc_cnt++;
-		s->gga.update_time = xTaskGetTickCount();
-		s->rmc.update_time = xTaskGetTickCount();
-	} break;
-
-	case CAN_PACKET_GNSS_LAT: {
-		if (ublox_init_ok()) {
-			break;
-		}
-
-		nmea_state_t *s = nmea_get_state();
-
-		ind = 0;
-		volatile double tmp = buffer_get_double64(data8, D(1e16), &ind);
-
-		portDISABLE_INTERRUPTS();
-		s->gga.lat = tmp;
-		portENABLE_INTERRUPTS();
-
-		s->gga_cnt++;
-		s->gga.update_time = xTaskGetTickCount();
-	} break;
-
-	case CAN_PACKET_GNSS_LON: {
-		if (ublox_init_ok()) {
-			break;
-		}
-
-		nmea_state_t *s = nmea_get_state();
-
-		ind = 0;
-		volatile double tmp = buffer_get_double64(data8, D(1e16), &ind);
-
-		portDISABLE_INTERRUPTS();
-		s->gga.lon = tmp;
-		portENABLE_INTERRUPTS();
-
-		s->gga_cnt++;
-		s->gga.update_time = xTaskGetTickCount();
-	} break;
-
-	case CAN_PACKET_GNSS_ALT_SPEED_HDOP: {
-		if (ublox_init_ok()) {
-			break;
-		}
-
-		nmea_state_t *s = nmea_get_state();
-
-		s->gga.height = buffer_get_float32_auto(data8, &ind);
-		s->rmc.speed = buffer_get_float16(data8, 1.0e2, &ind);
-		s->gga.h_dop = buffer_get_float16(data8, 1.0e2, &ind);
-
-		s->gga_cnt++;
-		s->rmc_cnt++;
-		s->gga.update_time = xTaskGetTickCount();
-		s->rmc.update_time = xTaskGetTickCount();
-	} break;
-
 	case CAN_PACKET_UPDATE_BAUD: {
 		if (rx != &can_rx_state) {
 			break;
@@ -957,10 +876,8 @@ static void process_task(void *arg) {
 	vTaskDelete(NULL);
 }
 
+#ifdef HW_CAN_STATUS_ADC0
 static void status_task(void *arg) {
-	int gga_cnt_last = 0;
-	int rmc_cnt_last = 0;
-
 	while (!stop_threads) {
 		int rate = backup.config.can_status_rate_hz;
 
@@ -969,7 +886,6 @@ static void status_task(void *arg) {
 			continue;
 		}
 
-#ifdef HW_CAN_STATUS_ADC0
 		{
 			int32_t send_index = 0;
 			uint8_t buffer[8];
@@ -980,59 +896,6 @@ static void status_task(void *arg) {
 			buffer_append_float16(buffer, HW_CAN_STATUS_ADC3, 1e2, &send_index);
 			comm_can_transmit_eid(backup.config.controller_id | ((uint32_t)CAN_PACKET_IO_BOARD_ADC_1_TO_4 << 8), buffer, send_index);
 		}
-#endif
-
-		{ // GNSS
-			nmea_state_t *s = nmea_get_state();
-
-			bool date_valid = true;
-			if (s->rmc.yy < 0 || s->rmc.mo < 0 || s->rmc.dd < 0 ||
-					s->rmc.hh < 0 || s->rmc.mm < 0 || s->rmc.ss < 0) {
-				date_valid = false;
-			}
-
-			bool gga_updated = false;
-			if (s->gga_cnt != gga_cnt_last) {
-				gga_updated = true;
-				gga_cnt_last = s->gga_cnt;
-			}
-
-			bool rmc_updated = false;
-			if (s->rmc_cnt != rmc_cnt_last) {
-				rmc_updated = true;
-				rmc_cnt_last = s->rmc_cnt;
-			}
-
-			if (date_valid && rmc_updated) {
-				int32_t send_index = 0;
-				uint8_t buffer[8];
-				buffer_append_int32(buffer, s->gga.ms_today, &send_index);
-				buffer_append_int16(buffer, s->rmc.yy, &send_index);
-				buffer[send_index++] = s->rmc.mo;
-				buffer[send_index++] = s->rmc.dd;
-				comm_can_transmit_eid(backup.config.controller_id | ((uint32_t)CAN_PACKET_GNSS_TIME << 8), buffer, send_index);
-			}
-
-			if (gga_updated) {
-				// Lat
-				int32_t send_index = 0;
-				uint8_t buffer[8];
-				buffer_append_double64(buffer, s->gga.lat, D(1e16), &send_index);
-				comm_can_transmit_eid(backup.config.controller_id | ((uint32_t)CAN_PACKET_GNSS_LAT << 8), buffer, send_index);
-
-				// Lon
-				send_index = 0;
-				buffer_append_double64(buffer, s->gga.lon, D(1e16), &send_index);
-				comm_can_transmit_eid(backup.config.controller_id | ((uint32_t)CAN_PACKET_GNSS_LON << 8), buffer, send_index);
-
-				// Alt, speed, hdop
-				send_index = 0;
-				buffer_append_float32_auto(buffer, s->gga.height, &send_index);
-				buffer_append_float16(buffer, s->rmc.speed, 1.0e2, &send_index);
-				buffer_append_float16(buffer, s->gga.h_dop, 1.0e2, &send_index);
-				comm_can_transmit_eid(backup.config.controller_id | ((uint32_t)CAN_PACKET_GNSS_ALT_SPEED_HDOP << 8), buffer, send_index);
-			}
-		}
 
 		xSemaphoreTake(status_sem, configTICK_RATE_HZ / rate);
 	}
@@ -1040,6 +903,7 @@ static void status_task(void *arg) {
 	status_running = false;
 	vTaskDelete(NULL);
 }
+#endif
 
 static uint32_t baudrate_to_bitrate(CAN_BAUD baudrate) {
 	switch (baudrate) {
@@ -1096,7 +960,9 @@ void comm_can_start(int pin_tx, int pin_rx) {
 	if (!sem_init_done) {
 		ping_sem = xSemaphoreCreateBinary();
 		ping_mutex = xSemaphoreCreateMutex();
+#ifdef HW_CAN_STATUS_ADC0
 		status_sem = xSemaphoreCreateBinary();
+#endif
 		sem_init_done = true;
 	}
 
@@ -1113,10 +979,12 @@ void comm_can_start(int pin_tx, int pin_rx) {
 		return;
 	}
 
+#ifdef HW_CAN_STATUS_ADC0
 	stop_threads = false;
 	status_running = true;
 
 	xTaskCreatePinnedToCore(status_task, "can_status", 1024, NULL, 7, NULL, tskNO_AFFINITY);
+#endif
 
 	init_done = true;
 }
@@ -1130,11 +998,13 @@ void comm_can_stop(void) {
 	init_done = false;
 	xSemaphoreGive(can_state.send_mutex);
 
+#ifdef HW_CAN_STATUS_ADC0
 	stop_threads = true;
 	xSemaphoreGive(status_sem);
 	while (status_running) {
 		vTaskDelay(2);
 	}
+#endif
 
 	xSemaphoreTake(can_state.send_mutex, portMAX_DELAY);
 	can_node_stop(&can_state);

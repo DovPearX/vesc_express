@@ -98,7 +98,9 @@ bool utils_rmtree(const char *path) {
 	struct stat stat_path;
 	DIR *dir;
 
-	stat(path, &stat_path);
+	if (stat(path, &stat_path) != 0) {
+		return false;
+	}
 
 	if (S_ISDIR(stat_path.st_mode) == 0) {
 		return unlink(path) == 0;
@@ -116,17 +118,23 @@ bool utils_rmtree(const char *path) {
 			continue;
 		}
 		char *path_full = malloc(path_len + strlen(entry->d_name) + 2);
+		if (!path_full) {
+			closedir(dir);
+			return false;
+		}
 		strcpy(path_full, path);
 		strcat(path_full, "/");
 		strcat(path_full, entry->d_name);
-		utils_rmtree(path_full);
+		bool removed = utils_rmtree(path_full);
 		free(path_full);
+		if (!removed) {
+			closedir(dir);
+			return false;
+		}
 	}
 
-	int res = rmdir(path);
 	closedir(dir);
-
-	return res == 0;
+	return rmdir(path) == 0;
 }
 
 float utils_throttle_curve(float val, float curve_acc, float curve_brake, int mode) {

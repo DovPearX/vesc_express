@@ -30,6 +30,52 @@
 
 #include "lbm_vesc_utils.h"
 
+bool lbm_write_buffer_range(lbm_value *args, lbm_uint argn, const uint8_t **data, size_t *len) {
+	const lbm_array_header_t *buf = lbm_dec_array_r(args[0]);
+	if (!buf || (buf->size && !buf->data)) {
+		return false;
+	}
+
+	*data = (const uint8_t*)buf->data;
+	*len = buf->size;
+	for (lbm_uint i = 1;i < argn;i++) {
+		lbm_type type = lbm_type_of_functional(args[i]);
+		if (!lbm_is_number(args[i]) || type == LBM_TYPE_FLOAT || type == LBM_TYPE_DOUBLE) {
+			return false;
+		}
+
+		uint64_t n = lbm_dec_as_u64(args[i]);
+		if (n > *len) {
+			return false;
+		}
+		if (i == 1) {
+			if (n) {
+				*data += n;
+			}
+			*len -= n;
+		} else {
+			*len = n;
+		}
+	}
+
+	return true;
+}
+
+char *lbm_dec_str_check(lbm_value val) {
+	char *res = 0;
+	if (lbm_is_array_r(val)) {
+		lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(val);
+		if (array && array->size > 0) {
+			res = (char *)array->data;
+
+			if (res[array->size - 1] != '\0') {
+				res = 0;
+			}
+		}
+	}
+	return res;
+}
+
 lbm_array_header_t *lbm_dec_array_header(lbm_value value) {
 	if (!lbm_is_array_r(value)) {
 		return NULL;

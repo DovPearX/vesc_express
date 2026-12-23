@@ -49,7 +49,7 @@
 #include "comm_can.h"
 #include "conf_general.h"
 #include "mempools.h"
-#include "log.h"
+#include "lispif_storage_extensions.h"
 #include "buffer.h"
 #include "flash_helper.h"
 #include "nvs.h"
@@ -57,9 +57,6 @@
 #include "utils.h"
 #include "crc.h"
 #include "bms.h"
-#include "nmea.h"
-#include "ublox.h"
-#include "log_comm.h"
 #include "comm_wifi.h"
 #include "enc_as504x.h"
 #include "imu.h"
@@ -92,9 +89,6 @@
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
 
-#include "esp_vfs_fat.h"
-#include "sdmmc_cmd.h"
-#include "esp_vfs.h"
 #include "lowzip.h"
 #include "aes/esp_aes.h"
 
@@ -1087,7 +1081,6 @@ static lbm_value ext_eeprom_erase(lbm_value *args, lbm_uint argn){
 }
 
 static lbm_uint sym_hw_express;
-static lbm_uint sym_size;
 
 static lbm_value ext_sysinfo(lbm_value *args, lbm_uint argn) {
 	lbm_value res = ENC_SYM_EERROR;
@@ -3191,414 +3184,6 @@ static lbm_value ext_buf_resize(lbm_value *args, lbm_uint argn) {
 	}
 }
 
-// Logging
-
-static lbm_value ext_log_start(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(5);
-
-	if (!lbm_is_number(args[0]) ||
-			!lbm_is_number(args[1]) ||
-			!lbm_is_number(args[2]) ||
-			!is_symbol_true_false(args[3]) ||
-			!is_symbol_true_false(args[4])) {
-		return ENC_SYM_EERROR;
-	}
-
-	log_comm_start(
-			lbm_dec_as_i32(args[0]),
-			lbm_dec_as_i32(args[1]),
-			lbm_dec_as_float(args[2]),
-			lbm_is_symbol_true(args[3]),
-			lbm_is_symbol_true(args[4]),
-			lbm_is_symbol_true(args[4]));
-
-	return ENC_SYM_TRUE;
-}
-
-static lbm_value ext_log_stop(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(1);
-	log_comm_stop(lbm_dec_as_i32(args[0]));
-	return ENC_SYM_TRUE;
-}
-
-static lbm_value ext_log_config_field(lbm_value *args, lbm_uint argn) {
-	if (argn != 8) {
-		lbm_set_error_reason((char*)lbm_error_str_num_args);
-		return ENC_SYM_EERROR;
-	}
-
-	int arg_now = 0;
-
-	int can_id = -1;
-	if (lbm_is_number(args[arg_now])) {
-		can_id = lbm_dec_as_i32(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	int field_ind = -1;
-	if (lbm_is_number(args[arg_now])) {
-		field_ind = lbm_dec_as_i32(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	char *key = lbm_dec_str(args[arg_now++]);
-	if (key == NULL) {
-		return ENC_SYM_EERROR;
-	}
-
-	char *name = lbm_dec_str(args[arg_now++]);
-	if (name == NULL) {
-		return ENC_SYM_EERROR;
-	}
-
-	char *unit = lbm_dec_str(args[arg_now++]);
-	if (unit == NULL) {
-		return ENC_SYM_EERROR;
-	}
-
-	int precision = -1;
-	if (lbm_is_number(args[arg_now])) {
-		precision = lbm_dec_as_i32(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	bool is_relative = false;
-	if (is_symbol_true_false(args[arg_now])) {
-		is_relative = lbm_is_symbol_true(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	bool is_timestamp = false;
-	if (is_symbol_true_false(args[arg_now])) {
-		is_timestamp = lbm_is_symbol_true(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	log_comm_config_field(can_id, field_ind, key, name, unit, precision, is_relative, is_timestamp);
-
-	return ENC_SYM_TRUE;
-}
-
-static lbm_value log_send_fxx(bool is_64, lbm_value *args, lbm_uint argn) {
-	unsigned int arg_now = 0;
-
-	int can_id = -1;
-	if (lbm_is_number(args[arg_now])) {
-		can_id = lbm_dec_as_i32(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	int field_start = -1;
-	if (lbm_is_number(args[arg_now])) {
-		field_start = lbm_dec_as_i32(args[arg_now++]);
-	} else {
-		return ENC_SYM_EERROR;
-	}
-
-	int32_t ind = 0;
-	uint8_t *buffer = mempools_get_lbm_packet_buffer();
-
-	buffer[ind++] = is_64 ? COMM_LOG_DATA_F64 : COMM_LOG_DATA_F32;
-	buffer_append_int16(buffer, field_start, &ind);
-
-	int append_cnt = 0;
-	int append_max = is_64 ? 50 : 100;
-
-	while (arg_now < argn) {
-		if (lbm_is_number(args[arg_now])) {
-			if (is_64) {
-				buffer_append_float64_auto(buffer, lbm_dec_as_double(args[arg_now]), &ind);
-			} else {
-				buffer_append_float32_auto(buffer, lbm_dec_as_float(args[arg_now]), &ind);
-			}
-			append_cnt++;
-			if (append_cnt >= append_max) {
-				mempools_free_packet_buffer(buffer);
-				return ENC_SYM_EERROR;
-			}
-		} else if (lbm_is_cons(args[arg_now])) {
-			lbm_value curr = args[arg_now];
-			while (lbm_is_cons(curr)) {
-				lbm_value  val = lbm_car(curr);
-				if (lbm_is_number(val)) {
-					if (is_64) {
-						buffer_append_float64_auto(buffer, lbm_dec_as_double(val), &ind);
-					} else {
-						buffer_append_float32_auto(buffer, lbm_dec_as_float(val), &ind);
-					}
-					append_cnt++;
-					if (append_cnt >= append_max) {
-						mempools_free_packet_buffer(buffer);
-						return ENC_SYM_EERROR;
-					}
-				} else {
-					mempools_free_packet_buffer(buffer);
-					return ENC_SYM_EERROR;
-				}
-
-				curr = lbm_cdr(curr);
-			}
-		} else {
-			mempools_free_packet_buffer(buffer);
-			return ENC_SYM_EERROR;
-		}
-		arg_now++;
-	}
-
-	log_comm_send(can_id, buffer, ind);
-
-	mempools_free_packet_buffer(buffer);
-
-	return ENC_SYM_TRUE;
-}
-
-static lbm_value ext_log_send_f32(lbm_value *args, lbm_uint argn) {
-	return log_send_fxx(false, args, argn);
-}
-
-static lbm_value ext_log_send_f64(lbm_value *args, lbm_uint argn) {
-	return log_send_fxx(true, args, argn);
-}
-
-// GNSS
-
-static lbm_value ext_gnss_lat_lon(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-
-	nmea_state_t *s = nmea_get_state();
-
-	lbm_value lat_lon = ENC_SYM_NIL;
-	lat_lon = lbm_cons(lbm_enc_double(s->gga.lon), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_double(s->gga.lat), lat_lon);
-
-	return lat_lon;
-}
-
-static lbm_value ext_gnss_height(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-	return lbm_enc_float(nmea_get_state()->gga.height);
-}
-
-static lbm_value ext_gnss_speed(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-	return lbm_enc_float(nmea_get_state()->rmc.speed);
-}
-
-static lbm_value ext_gnss_hdop(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-	return lbm_enc_float(nmea_get_state()->gga.h_dop);
-}
-
-static lbm_value ext_gnss_date_time(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-
-	nmea_state_t *s = nmea_get_state();
-
-	lbm_value lat_lon = ENC_SYM_NIL;
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.ms), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.ss), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.mm), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.hh), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.dd), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.mo), lat_lon);
-	lat_lon = lbm_cons(lbm_enc_i(s->rmc.yy), lat_lon);
-
-	return lat_lon;
-}
-
-static lbm_value ext_gnss_age(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-	return lbm_enc_float(UTILS_AGE_S(nmea_get_state()->gga.update_time));
-}
-
-typedef struct {
-	lbm_cid id;
-	uint16_t rate_ms;
-	int num_uart;
-	int pin_rx;
-	int pin_tx;
-} ublox_init_args;
-
-static void ublox_init_task(void *arg) {
-	int restart_cnt = lispif_get_restart_cnt();
-	ublox_init_args *a = (ublox_init_args*)arg;
-
-	bool res = ublox_init(false, a->rate_ms, a->num_uart, a->pin_rx, a->pin_tx);
-
-	if (restart_cnt == lispif_get_restart_cnt()) {
-		lbm_unblock_ctx_unboxed(a->id, res ? ENC_SYM_TRUE : ENC_SYM_NIL);
-	}
-
-	vTaskDelete(NULL);
-}
-
-static lbm_value ext_ublox_init(lbm_value *args, lbm_uint argn) {
-	if (argn > 4) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	LBM_CHECK_NUMBER_ALL();
-
-	uint16_t rate = 500;
-	if (argn >= 1) {
-		rate = lbm_dec_as_i32(args[0]);
-	}
-
-	unsigned int uart_num = UART_NUM;
-	if (argn >= 2) {
-		uart_num = lbm_dec_as_i32(args[1]);
-	}
-
-	int pin_rx = UART_RX;
-	if (argn >= 3) {
-		pin_rx = lbm_dec_as_i32(args[2]);
-	}
-
-	int pin_tx = UART_TX;
-	if (argn >= 4) {
-		pin_tx = lbm_dec_as_i32(args[3]);
-	}
-
-	if (!utils_gpio_is_valid(pin_rx) || !utils_gpio_is_valid(pin_tx)) {
-		lbm_set_error_reason(string_pin_invalid);
-		return ENC_SYM_EERROR;
-	}
-
-	if (uart_num >= UART_NUM_MAX) {
-		lbm_set_error_reason("Invalid UART port");
-		return ENC_SYM_EERROR;
-	}
-
-	static ublox_init_args a;
-	a.id = lbm_get_current_cid();
-	a.rate_ms = rate;
-	a.num_uart = uart_num;
-	a.pin_rx = pin_rx;
-	a.pin_tx = pin_tx;
-
-	xTaskCreatePinnedToCore(ublox_init_task, "Ublox Init", 2048, &a, 7, NULL, tskNO_AFFINITY);
-	lbm_block_ctx_from_extension();
-
-	return ENC_SYM_NIL;
-}
-
-static lbm_value ext_nmea_parse(lbm_value *args, lbm_uint argn) {
-	if (argn != 1) {
-		lbm_set_error_reason((char*)lbm_error_str_num_args);
-		return ENC_SYM_TERROR;
-	}
-
-	char *str = lbm_dec_str(args[0]);
-	if (!str) {
-		return ENC_SYM_TERROR;
-	}
-
-	return nmea_decode_string(str) ? ENC_SYM_TRUE : ENC_SYM_NIL;
-}
-
-static lbm_value ext_set_pos_time(lbm_value *args, lbm_uint argn) {
-	nmea_state_t *s = nmea_get_state();
-
-	int gga_cnt = s->gga_cnt;
-	int rmc_cnt = s->rmc_cnt;
-
-	for (lbm_uint i = 0;i < argn;i++) {
-		lbm_value arg = args[i];
-
-		if (lbm_is_number(arg)) {
-			switch (i) {
-			case 0:
-			case 1:
-			case 2:
-			case 4:
-				if (s->gga_cnt == gga_cnt) {
-					s->gga_cnt++;
-					s->gga.update_time = xTaskGetTickCount();
-				}
-				break;
-
-			case 3:
-			case 6:
-			case 7:
-			case 8:
-				if (s->rmc_cnt == rmc_cnt) {
-					s->rmc_cnt++;
-					s->rmc.update_time = xTaskGetTickCount();
-				}
-				break;
-			}
-
-			switch (i) {
-			case 0: {
-				portDISABLE_INTERRUPTS();
-				s->gga.lat = lbm_dec_as_double(arg);
-				portENABLE_INTERRUPTS();
-			} break;
-
-			case 1: {
-				portDISABLE_INTERRUPTS();
-				s->gga.lon = lbm_dec_as_double(arg);
-				portENABLE_INTERRUPTS();
-			} break;
-
-			case 2: {
-				s->gga.height = lbm_dec_as_float(arg);
-			} break;
-
-			case 3: {
-				s->rmc.speed = lbm_dec_as_float(arg);
-			} break;
-
-			case 4: {
-				s->gga.h_dop = lbm_dec_as_float(arg);
-			} break;
-
-			case 5: {
-				s->gga.ms_today = lbm_dec_as_u32(arg);
-
-				s->rmc.ms = s->gga.ms_today % 1000;
-				s->rmc.ss = (s->gga.ms_today / 1000) % 60;
-				s->rmc.mm = (s->gga.ms_today / 1000 / 60) % 60;
-				s->rmc.hh = (s->gga.ms_today / 1000 / 60 / 60) % 24;
-
-				if (s->gga_cnt == gga_cnt) {
-					s->gga_cnt++;
-					s->gga.update_time = xTaskGetTickCount();
-				}
-
-				if (s->rmc_cnt == rmc_cnt) {
-					s->rmc_cnt++;
-					s->rmc.update_time = xTaskGetTickCount();
-				}
-			} break;
-
-			case 6: {
-				s->rmc.yy = lbm_dec_as_i32(arg);
-			} break;
-
-			case 7: {
-				s->rmc.mo = lbm_dec_as_i32(arg);
-			} break;
-
-			case 8: {
-				s->rmc.dd = lbm_dec_as_i32(arg);
-			} break;
-
-			default: break;
-			}
-		}
-	}
-
-	return ENC_SYM_TRUE;
-}
-
 // (task-wdt-enable timeout-s)
 static lbm_value ext_task_wdt_enable(lbm_value *args, lbm_uint argn) {
 	LBM_CHECK_ARGN_NUMBER(1);
@@ -3864,644 +3449,6 @@ static lbm_value ext_canmsg_send(lbm_value *args, lbm_uint argn) {
 	mempools_free_packet_buffer(buf);
 
 	return ENC_SYM_TRUE;
-}
-
-// File System
-#define MAX_FILES 5
-static FILE *files_open[MAX_FILES + 1] = {0};
-static int file_now = 0;
-static const char* str_f_not_open = "File not open.";
-
-static char* dec_str_check(lbm_value val) {
-	char *res = 0;
-	if (lbm_is_array_r(val)) {
-		lbm_array_header_t *array = (lbm_array_header_t *)lbm_car(val);
-		if (array) {
-			res = (char *)array->data;
-
-			if (res[array->size - 1] != '\0') {
-				res = 0;
-			}
-		}
-	}
-	return res;
-}
-
-static FILE* file_from_arg(lbm_value arg) {
-	uint32_t fn = lbm_dec_as_u32(arg);
-	FILE *f = 0;
-	for (int i = 0;i < MAX_FILES;i++) {
-		if ((FILE*)fn == files_open[i]) {
-			f = files_open[i];
-			break;
-		}
-	}
-
-	return f;
-}
-
-// (f-connect pin-mosi pin-miso pin-sck pin-cs optSpiSpeed) -> t or nil
-static lbm_value ext_f_connect(lbm_value *args, lbm_uint argn) {
-	if (argn != 4 && argn != 5) {
-		lbm_set_error_reason((char*)lbm_error_str_num_args);
-		return ENC_SYM_TERROR;
-	}
-
-	LBM_CHECK_NUMBER_ALL();
-
-	int pin_mosi = lbm_dec_as_u32(args[0]);
-	int pin_miso = lbm_dec_as_u32(args[1]);
-	int pin_sck = lbm_dec_as_u32(args[2]);
-	int pin_cs = lbm_dec_as_u32(args[3]);
-
-	int spi_speed = SDMMC_FREQ_DEFAULT;
-	if (argn >= 5) {
-		spi_speed = lbm_dec_as_u32(args[4]);
-	}
-
-	if (!utils_gpio_is_valid(pin_mosi) ||
-			!utils_gpio_is_valid(pin_miso) ||
-			!utils_gpio_is_valid(pin_sck) ||
-			!utils_gpio_is_valid(pin_cs)) {
-		lbm_set_error_reason((char*)string_pin_invalid);
-		return ENC_SYM_TERROR;
-	}
-
-	esp_err_t res = log_mount_card(pin_mosi, pin_miso, pin_sck, pin_cs, spi_speed);
-
-	if (res == ESP_OK) {
-		return ENC_SYM_TRUE;
-	} else {
-		lbm_set_esp_error_reason(res);
-		return ENC_SYM_EERROR;
-	}
-}
-
-// (f-connect-nand pin-mosi pin-miso pin-sck pin-cs optSpiSpeed) -> t or nil
-static lbm_value ext_f_connect_nand(lbm_value *args, lbm_uint argn) {
-	if (argn != 4 && argn != 5) {
-		lbm_set_error_reason((char*)lbm_error_str_num_args);
-		return ENC_SYM_TERROR;
-	}
-
-	LBM_CHECK_NUMBER_ALL();
-
-	int pin_mosi = lbm_dec_as_u32(args[0]);
-	int pin_miso = lbm_dec_as_u32(args[1]);
-	int pin_sck = lbm_dec_as_u32(args[2]);
-	int pin_cs = lbm_dec_as_u32(args[3]);
-
-	int spi_speed = SDMMC_FREQ_DEFAULT;
-	if (argn >= 5) {
-		spi_speed = lbm_dec_as_u32(args[4]);
-	}
-
-	if (!utils_gpio_is_valid(pin_mosi) ||
-			!utils_gpio_is_valid(pin_miso) ||
-			!utils_gpio_is_valid(pin_sck) ||
-			!utils_gpio_is_valid(pin_cs)) {
-		lbm_set_error_reason((char*)string_pin_invalid);
-		return ENC_SYM_TERROR;
-	}
-
-	bool res = log_mount_nand_flash(pin_mosi, pin_miso, pin_sck, pin_cs, spi_speed);
-
-	return res ? ENC_SYM_TRUE : ENC_SYM_NIL;
-}
-
-// (f-connect-storage) -> t or nil
-static lbm_value ext_f_connect_storage(lbm_value *args, lbm_uint argn) {
-	(void)args;
-	LBM_CHECK_ARGN(0);
-
-	esp_err_t res = log_mount_storage();
-
-	if (res == ESP_OK) {
-		return ENC_SYM_TRUE;
-	} else {
-		lbm_set_esp_error_reason(res);
-		return ENC_SYM_EERROR;
-	}
-}
-
-// (f-storage-info) -> (bytes-free bytes-total)
-static lbm_value ext_f_storage_info(lbm_value *args, lbm_uint argn) {
-	(void)args;
-	LBM_CHECK_ARGN(0);
-
-	size_t total = 0;
-	size_t used = 0;
-	esp_err_t res = log_storage_info(&total, &used);
-	if (res != ESP_OK) {
-		lbm_set_esp_error_reason(res);
-		return ENC_SYM_EERROR;
-	}
-
-	lbm_value out = ENC_SYM_NIL;
-	out = lbm_cons(lbm_enc_i((int32_t)total), out);
-	out = lbm_cons(lbm_enc_i((int32_t)(total - used)), out);
-
-	return out;
-}
-
-// (f-disconnect) -> t
-static lbm_value ext_f_disconnect(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-	log_unmount_card();
-	log_unmount_nand_flash();
-	log_unmount_storage();
-	return ENC_SYM_TRUE;
-}
-
-// (f-open path mode) -> file
-static lbm_value ext_f_open(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(2);
-
-	if (file_now >= MAX_FILES) {
-		lbm_set_error_reason("Too many files open.");
-		return ENC_SYM_EERROR;
-	}
-
-	char *path = dec_str_check(args[0]);
-	char *mode = dec_str_check(args[1]);
-
-	if (!path || !mode) {
-		return ENC_SYM_TERROR;
-	}
-
-	char path_full[strlen(path) + strlen(file_basepath) + 1];
-	strcpy(path_full, file_basepath);
-	strcat(path_full, path);
-
-	FILE *f = fopen(path_full, mode);
-
-	if (f) {
-		files_open[file_now++] = f;
-		return lbm_enc_u32((uint32_t)f);
-	} else {
-		return ENC_SYM_NIL;
-	}
-}
-
-// (f-close file) -> t, nil
-static lbm_value ext_f_close(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(1);
-
-	uint32_t fn = lbm_dec_as_u32(args[0]);
-	FILE *f = 0;
-	int f_ind = 0;
-	for (int i = 0;i < MAX_FILES;i++) {
-		if ((FILE*)fn == files_open[i]) {
-			f = files_open[i];
-			f_ind = i;
-			break;
-		}
-	}
-
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	for (int i = f_ind;i < file_now;i++) {
-		files_open[i] = files_open[i + 1];
-	}
-
-	file_now--;
-
-	fclose(f);
-
-	return ENC_SYM_TRUE;
-}
-
-// (f-read file size) -> array
-static lbm_value ext_f_read(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(2);
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	int32_t sz = lbm_dec_as_i32(args[1]);
-
-	lbm_value res = ENC_SYM_MERROR;
-	if (lbm_create_array(&res, sz)) {
-		lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(res);
-		int rd = fread(arr->data, 1, sz, f);
-		if (rd == 0) {
-			lbm_free(arr->data);
-			arr->data = 0;
-			res = ENC_SYM_NIL;
-		} else if (rd < 0) {
-			lbm_free(arr->data);
-			arr->data = 0;
-			res = ENC_SYM_EERROR;
-		} else {
-			if (rd < sz) {
-				lbm_memory_shrink_bytes(arr->data, rd);
-				arr->size = rd;
-			}
-		}
-	}
-
-	return res;
-}
-
-// (f-readline file maxlen) -> array
-static lbm_value ext_f_readline(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(2);
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	int32_t sz = lbm_dec_as_i32(args[1]);
-
-	lbm_value res = ENC_SYM_MERROR;
-	if (lbm_create_array(&res, sz)) {
-		lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(res);
-
-		char *rd = fgets((char*)arr->data, sz, f);
-		if (rd == 0) {
-			lbm_free(arr->data);
-			arr->data = 0;
-			res = ENC_SYM_NIL;
-		} else {
-			int len_rd = strnlen(rd, sz);
-			if ((len_rd + 1) < sz) {
-				lbm_memory_shrink(arr->data, len_rd + 1);
-				arr->size = len_rd + 1;
-			}
-		}
-	}
-
-	return res;
-}
-
-static bool write_buffer_range(lbm_value *args, lbm_uint argn, const uint8_t **data, size_t *len) {
-	const lbm_array_header_t *buf = lbm_dec_array_r(args[0]);
-	if (!buf || (buf->size && !buf->data)) {
-		return false;
-	}
-
-	*data = (const uint8_t*)buf->data;
-	*len = buf->size;
-	for (lbm_uint i = 1;i < argn;i++) {
-		lbm_type type = lbm_type_of_functional(args[i]);
-		if (!lbm_is_number(args[i]) || type == LBM_TYPE_FLOAT || type == LBM_TYPE_DOUBLE) {
-			return false;
-		}
-
-		uint64_t n = lbm_dec_as_u64(args[i]);
-		if (n > *len) {
-			return false;
-		}
-		if (i == 1) {
-			if (n) {
-				*data += n;
-			}
-			*len -= n;
-		} else {
-			*len = n;
-		}
-	}
-
-	return true;
-}
-
-// (f-write file buf [offset [length]]) -> t
-static lbm_value ext_f_write(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_RANGE(2, 4);
-
-	const uint8_t *data;
-	size_t len;
-	if (!lbm_is_number(args[0]) || !write_buffer_range(args + 1, argn - 1, &data, &len)) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	if (len && fwrite(data, 1, len, f) != len) {
-		lbm_set_error_reason("Could not write to file.");
-		return ENC_SYM_EERROR;
-	}
-
-	return ENC_SYM_TRUE;
-}
-
-// (f-tell file) -> position
-static lbm_value ext_f_tell(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(1);
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	return lbm_enc_i32(ftell(f));
-}
-
-// (f-seek file pos) -> t, nil
-static lbm_value ext_f_seek(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(2);
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	int32_t pos = lbm_dec_as_i32(args[1]);
-	int32_t pos_now = ftell(f);
-	if ((pos_now + pos) < 0) {
-		lbm_set_error_reason("Cannot seek past the beginning of file.");
-		return ENC_SYM_EERROR;
-	}
-
-	return fseek(f, pos, pos >= 0 ? SEEK_SET : SEEK_END) == 0 ? ENC_SYM_TRUE : ENC_SYM_NIL;
-}
-
-// (f-mkdir path) -> t, nil
-static lbm_value ext_f_mkdir(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(1);
-
-	char *path = dec_str_check(args[0]);
-	if (!path) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	char path_full[strlen(path) + strlen(file_basepath) + 1];
-	strcpy(path_full, file_basepath);
-	strcat(path_full, path);
-
-	return mkdir(path_full, 0775) == 0 ? ENC_SYM_TRUE : ENC_SYM_NIL;
-}
-
-// (f-rm path) -> t, nil
-static lbm_value ext_f_rm(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(1);
-
-	char *path = dec_str_check(args[0]);
-	if (!path) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	char path_full[strlen(path) + strlen(file_basepath) + 1];
-	strcpy(path_full, file_basepath);
-	strcat(path_full, path);
-
-	return utils_rmtree(path_full) ? ENC_SYM_TRUE : ENC_SYM_NIL;
-}
-
-// (f-ls path) -> ((path is-dir) (path is-dir) ...)
-// (f-ls path 'size) -> ((path is-dir size) (path is-dir size) ...)
-// (f-ls path count) -> ((path is-dir ) (path is-dir ) ...)
-// (f-ls path count offset) -> ((path is-dir ) (path is-dir ) ...)
-// (f-ls path count offset 'size) -> ((path is-dir ) (path is-dir ) ...)
-// (f-ls path count 'size) -> ((path is-dir ) (path is-dir ) ...)
-static lbm_value ext_f_ls(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_RANGE(1, 4);
-
-	char *path = dec_str_check(args[0]);
-	if (!path) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	bool report_size = false;
-	unsigned int count = INT_MAX;
-	unsigned int offset = 0;
-	
-	// Count comes before offset, 'size can appear anywhere after path
-	for (uint i = 1;i < argn;i++) {
-		if (lbm_is_symbol(args[i]) && lbm_dec_sym(args[i]) == sym_size) {
-			report_size = true;
-		} else if (lbm_is_number(args[i])) {
-			if (count == INT_MAX) {
-				count = lbm_dec_as_u32(args[i]);
-			} else {
-				offset = lbm_dec_as_u32(args[i]);
-			}
-		} else {
-			lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-			return ENC_SYM_TERROR;
-		}
-	}
-
-	char path_full[strlen(path) + strlen(file_basepath) + 1];
-	strcpy(path_full, file_basepath);
-	strcat(path_full, path);
-
-	lbm_value res = ENC_SYM_NIL;
-
-	bool merror = false;
-	struct dirent *dir;
-	unsigned int cur_offset = 0;
-	unsigned int cur_count = 0;
-	DIR *d = opendir(path_full);
-	if (d) {
-		while ((dir = readdir(d)) != NULL) {
-			if (cur_offset < offset) {
-				cur_offset++;
-				continue;
-			}
-			if (cur_count >= count) {
-				break;
-			}
-			cur_count++;
-			lbm_value current = ENC_SYM_NIL;
-
-			int len_f = strlen(dir->d_name);
-
-			if (report_size){
-				char path_file[strlen(path_full) + strlen(dir->d_name) + 2];
-				strcpy(path_file, path_full);
-				strcat(path_file, "/");
-				strcat(path_file, dir->d_name);
-
-				size_t size = 0;
-				if (dir->d_type != DT_DIR) {
-					FILE *f = fopen(path_file, "r");
-					if (f) {
-						fseek(f, 0, SEEK_END);
-						size = ftell(f);
-						fclose(f);
-					}
-				} else {
-					DIR *d2 = opendir(path_file);
-					if (d2) {
-						struct dirent *dir2;
-						while ((dir2 = readdir(d2)) != NULL) {
-							size++;
-						}
-						closedir(d2);
-					}
-				}
-				current = lbm_cons(lbm_enc_i(size), current);
-			}
-
-			current = lbm_cons(dir->d_type == DT_DIR ? ENC_SYM_TRUE : ENC_SYM_NIL, current);
-
-			lbm_value name_buf = ENC_SYM_MERROR;
-			if (lbm_create_array(&name_buf, len_f + 1)) {
-				lbm_array_header_t *arr = (lbm_array_header_t*)lbm_car(name_buf);
-				strcpy((char*)arr->data, dir->d_name);
-				current = lbm_cons(name_buf, current);
-			} else {
-				merror = true;
-				break;
-			}
-
-			res = lbm_cons(current, res);
-		}
-
-		closedir(d);
-	}
-
-	if (merror) {
-		return ENC_SYM_MERROR;
-	} else {
-		return res;
-	}
-}
-
-// (f-size path/file) -> size
-static lbm_value ext_f_size(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(1);
-
-	int32_t sz = -1;
-
-	if (lbm_is_number(args[0])) {
-		FILE *f = file_from_arg(args[0]);
-		if (!f) {
-			lbm_set_error_reason((char*)str_f_not_open);
-			return ENC_SYM_EERROR;
-		}
-
-		uint32_t pos_old = ftell(f);
-		fseek(f, 0, SEEK_END);
-		sz = ftell(f);
-		fseek(f, pos_old, SEEK_SET);
-	} else {
-		char *path = dec_str_check(args[0]);
-		if (!path) {
-			lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-			return ENC_SYM_TERROR;
-		}
-
-		char path_full[strlen(path) + strlen(file_basepath) + 1];
-		strcpy(path_full, file_basepath);
-		strcat(path_full, path);
-
-		FILE *f = fopen(path_full, "r");
-		if (f) {
-			fseek(f, 0, SEEK_END);
-			sz = ftell(f);
-			fclose(f);
-		}
-	}
-
-	return lbm_enc_i32(sz);
-}
-
-// (f-rename oldname newname)
-static lbm_value ext_f_rename(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN(2);
-
-	char *old_name = dec_str_check(args[0]);
-	if (!old_name) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	char *new_name = dec_str_check(args[1]);
-	if (!new_name) {
-		lbm_set_error_reason((char*)lbm_error_str_incorrect_arg);
-		return ENC_SYM_TERROR;
-	}
-
-	char *old_full = lbm_malloc(strlen(old_name) + strlen(file_basepath) + 1);
-	if (!old_full) {
-		return ENC_SYM_MERROR;
-	}
-
-	char *new_full = lbm_malloc(strlen(new_name) + strlen(file_basepath) + 1);
-	if (!new_full) {
-		lbm_free(old_full);
-		return ENC_SYM_MERROR;
-	}
-
-	strcpy(old_full, file_basepath);
-	strcat(old_full, old_name);
-
-	strcpy(new_full, file_basepath);
-	strcat(new_full, new_name);
-
-	lbm_value res = rename(old_full, new_full) == 0 ? ENC_SYM_TRUE : ENC_SYM_NIL;
-
-	lbm_free(old_full);
-	lbm_free(new_full);
-
-	return res;
-}
-
-// (f-sync file) -> t
-static lbm_value ext_f_sync(lbm_value *args, lbm_uint argn) {
-	LBM_CHECK_ARGN_NUMBER(1);
-
-	FILE *f = file_from_arg(args[0]);
-	if (!f) {
-		lbm_set_error_reason((char*)str_f_not_open);
-		return ENC_SYM_EERROR;
-	}
-
-	if (fflush(f) != 0) {
-		lbm_set_error_reason("Could not flush file.");
-		return ENC_SYM_EERROR;
-	}
-
-	if (fsync(fileno(f)) != 0) {
-		lbm_set_error_reason("Could not sync file.");
-		return ENC_SYM_EERROR;
-	}
-
-	return ENC_SYM_TRUE;
-}
-
-// (f-fatinfo) -> (MB-free MB-total)
-static lbm_value ext_f_fatinfo(lbm_value *args, lbm_uint argn) {
-	(void)args; (void)argn;
-
-	// Remove last / in name
-	char basepath[strlen(file_basepath)];
-	strcpy(basepath, file_basepath);
-	basepath[strlen(file_basepath) - 1] = '\0';
-
-	uint64_t total = 0;
-	uint64_t free = 0;
-	esp_vfs_fat_info(basepath, &total, &free);
-	total /= 1024;
-	total /= 1024;
-	free /= 1024;
-	free /= 1024;
-
-	lbm_value res = ENC_SYM_NIL;
-	res = lbm_cons(lbm_enc_i(total), res);
-	res = lbm_cons(lbm_enc_i(free), res);
-
-	return res;
 }
 
 typedef struct {
@@ -5553,7 +4500,6 @@ static lbm_value ext_uart_start(lbm_value *args, lbm_uint argn) {
 	m_uart_started[uart_num] = false;
 
 	xSemaphoreTake(m_uart_mutex, portMAX_DELAY);
-	ublox_stop(uart_num);
 	comm_uart_stop(uart_num);
 
 	if (uart_is_driver_installed(uart_num)) {
@@ -5593,7 +4539,6 @@ static lbm_value ext_uart_stop(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 
 	if (m_uart_selected >= 0) {
-		ublox_stop(m_uart_selected);
 		comm_uart_stop(m_uart_selected);
 
 		xSemaphoreTake(m_uart_mutex, portMAX_DELAY);
@@ -5625,7 +4570,7 @@ static lbm_value ext_uart_write(lbm_value *args, lbm_uint argn) {
 	size_t ind = 0;
 
 	if (lbm_is_array_r(args[0])) {
-		if (!write_buffer_range(args, argn, &to_send_ptr, &ind)) {
+		if (!lbm_write_buffer_range(args, argn, &to_send_ptr, &ind)) {
 			return ENC_SYM_EERROR;
 		}
 	} else {
@@ -5789,8 +4734,6 @@ static lbm_value ext_uartcomm_start(lbm_value *args, lbm_uint argn) {
 		m_uart_started[uart_num] = false;
 		xSemaphoreGive(m_uart_mutex);
 	}
-
-	ublox_stop(uart_num);
 	bool res = comm_uart_init(tx_pin, rx_pin, uart_num, baud);
 
 	return res ? ENC_SYM_TRUE : ENC_SYM_EERROR;
@@ -5813,8 +4756,6 @@ static lbm_value ext_uartcomm_stop(lbm_value *args, lbm_uint argn) {
 		m_uart_started[uart_num] = false;
 		xSemaphoreGive(m_uart_mutex);
 	}
-
-	ublox_stop(uart_num);
 	comm_uart_stop(uart_num);
 
 	return ENC_SYM_TRUE;
@@ -6048,6 +4989,8 @@ typedef struct {
 	unsigned int buflen;
 } unzip_args;
 
+atomic_bool storage_zip_active;
+
 static void unzip_task(void *arg) {
 	unzip_args *a = (unzip_args*)arg;
 
@@ -6080,15 +5023,17 @@ static void unzip_task(void *arg) {
 			commands_printf_lisp("Unzip: get_data error in extension");
 		}
 
+		lbm_cid id = a->id;
 		lbm_free(a->st);
 		lbm_free(a->st_file);
 		lbm_free(a->st_buf);
 		lbm_free(a->st_write);
 		lbm_free(a);
 
-		lbm_unblock_ctx_unboxed(a->id, res);
+		lbm_unblock_ctx_unboxed(id, res);
 	}
 
+	storage_zip_active = false;
 	vTaskDelete(NULL);
 }
 
@@ -6101,9 +5046,8 @@ static lbm_value ext_unzip(lbm_value *args, lbm_uint argn) {
 	FILE *f_in = NULL;
 	lbm_array_header_t *arr_in = NULL;
 	if (lbm_is_number(args[0])) {
-		f_in = file_from_arg(args[0]);
+		f_in = lispif_storage_file_from_arg(args[0]);
 		if (!f_in) {
-			lbm_set_error_reason((char*)str_f_not_open);
 			return ENC_SYM_EERROR;
 		}
 	} else if (lbm_is_array_r(args[0])) {
@@ -6128,9 +5072,8 @@ static lbm_value ext_unzip(lbm_value *args, lbm_uint argn) {
 
 	FILE *f_out = NULL;
 	if (argn == 3) {
-		f_out = file_from_arg(args[2]);
+		f_out = lispif_storage_file_from_arg(args[2]);
 		if (!f_out) {
-			lbm_set_error_reason((char*)str_f_not_open);
 			return ENC_SYM_EERROR;
 		}
 	}
@@ -6255,9 +5198,19 @@ static lbm_value ext_unzip(lbm_value *args, lbm_uint argn) {
 		a->f_out = f_out;
 		a->buflen = buflen;
 
-		xTaskCreatePinnedToCore(unzip_task, "Unzip", 3072, a, 5, NULL, tskNO_AFFINITY);
-
 		lbm_block_ctx_from_extension();
+		storage_zip_active = true;
+		if (xTaskCreatePinnedToCore(unzip_task, "Unzip", 3072, a, 5, NULL, tskNO_AFFINITY) != pdPASS) {
+			lbm_undo_block_ctx_from_extension();
+			storage_zip_active = false;
+			lbm_free(st);
+			lbm_free(st_file);
+			lbm_free(st_buf);
+			lbm_free(st_write);
+			lbm_free(a);
+			return ENC_SYM_MERROR;
+		}
+
 		return ENC_SYM_TRUE;
 	} else {
 		lbm_value res = ENC_SYM_MERROR;
@@ -6292,9 +5245,8 @@ static lbm_value ext_zip_ls(lbm_value *args, lbm_uint argn) {
 	FILE *f_in = NULL;
 	lbm_array_header_t *arr_in = NULL;
 	if (lbm_is_number(args[0])) {
-		f_in = file_from_arg(args[0]);
+		f_in = lispif_storage_file_from_arg(args[0]);
 		if (!f_in) {
-			lbm_set_error_reason((char*)str_f_not_open);
 			return ENC_SYM_EERROR;
 		}
 	} else if (lbm_is_array_r(args[0])) {
@@ -6529,7 +5481,7 @@ static lbm_value nvs_read(char *partition, char *namespace, char *key) {
 }
 
 char* dec_nvs_key(lbm_value v){
-	char *key = dec_str_check(v);
+	char *key = lbm_dec_str_check(v);
 	if (key && strlen(key) > 14) {
 		lbm_set_error_reason("Invalid key length, must be < 15 characters");
 		return 0;
@@ -6687,7 +5639,7 @@ static lbm_value ext_nvs_erase(lbm_value *args, lbm_uint argn){
 	
 	LBM_CHECK_ARGN(1);
 
-	char *key = dec_str_check(args[0]);
+	char *key = lbm_dec_str_check(args[0]);
 	if (!key) {
 		return ENC_SYM_TERROR;
 	}
@@ -7149,7 +6101,6 @@ void lispif_load_vesc_extensions(bool main_found) {
 
 	if (!main_found) {
 		lbm_add_symbol_const("hw-express", &sym_hw_express);
-		lbm_add_symbol_const("size", &sym_size);
 		lispif_events_load_symbols();
 
 		// Various commands
@@ -7294,24 +6245,6 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("wifi-stop", ext_wifi_stop);
 		#endif
 
-		// Logging
-		lbm_add_extension("log-start", ext_log_start);
-		lbm_add_extension("log-stop", ext_log_stop);
-		lbm_add_extension("log-config-field", ext_log_config_field);
-		lbm_add_extension("log-send-f32", ext_log_send_f32);
-		lbm_add_extension("log-send-f64", ext_log_send_f64);
-
-		// GNSS
-		lbm_add_extension("gnss-lat-lon", ext_gnss_lat_lon);
-		lbm_add_extension("gnss-height", ext_gnss_height);
-		lbm_add_extension("gnss-speed", ext_gnss_speed);
-		lbm_add_extension("gnss-hdop", ext_gnss_hdop);
-		lbm_add_extension("gnss-date-time", ext_gnss_date_time);
-		lbm_add_extension("gnss-age", ext_gnss_age);
-		lbm_add_extension("ublox-init", ext_ublox_init);
-		lbm_add_extension("nmea-parse", ext_nmea_parse);
-		lbm_add_extension("set-pos-time", ext_set_pos_time);
-
 		// Sleep
 		lbm_add_extension("sleep-deep", ext_sleep_deep);
 		lbm_add_extension("sleep-light", ext_sleep_light);
@@ -7327,28 +6260,7 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("canmsg-recv", ext_canmsg_recv);
 		lbm_add_extension("canmsg-send", ext_canmsg_send);
 
-		// File System
-		lbm_add_extension("f-connect", ext_f_connect);
-		lbm_add_extension("f-connect-nand", ext_f_connect_nand);
-		if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage")) {
-			lbm_add_extension("f-connect-storage", ext_f_connect_storage);
-			lbm_add_extension("f-storage-info", ext_f_storage_info);
-		}
-		lbm_add_extension("f-disconnect", ext_f_disconnect);
-		lbm_add_extension("f-open", ext_f_open);
-		lbm_add_extension("f-close", ext_f_close);
-		lbm_add_extension("f-read", ext_f_read);
-		lbm_add_extension("f-readline", ext_f_readline);
-		lbm_add_extension("f-write", ext_f_write);
-		lbm_add_extension("f-tell", ext_f_tell);
-		lbm_add_extension("f-seek", ext_f_seek);
-		lbm_add_extension("f-mkdir", ext_f_mkdir);
-		lbm_add_extension("f-rm", ext_f_rm);
-		lbm_add_extension("f-ls", ext_f_ls);
-		lbm_add_extension("f-size", ext_f_size);
-		lbm_add_extension("f-rename", ext_f_rename);
-		lbm_add_extension("f-sync", ext_f_sync);
-		lbm_add_extension("f-fatinfo", ext_f_fatinfo);
+		lispif_storage_register();
 
 		// Firmware update
 		lbm_add_extension("fw-erase", ext_fw_erase);
@@ -7505,13 +6417,6 @@ void lispif_disable_all_events(void) {
 	can2_recv_eid_cid = -1;
 #endif
 	recv_data_cid = -1;
-
-	for (int i = 0;i < file_now;i++) {
-		fclose(files_open[i]);
-		files_open[i] = 0;
-	}
-
-	file_now = 0;
 
 	if (as504x_init_done) {
 		enc_as504x_deinit(&as504x);

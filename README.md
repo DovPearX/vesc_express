@@ -2,6 +2,8 @@
 
 The is the codebase for the VESC Express, which is a WiFi and Bluetooth-enabled logger and IO-board. At the moment it is tested and runs on the ESP32, ESP32C3, ESP32C6, ESP32S3, ESP32S31 and ESP32P4.
 
+See the [LispBM storage API](main/storage/README.md) for mounting media and working with files.
+
 ## Toolchain
 
 Instructions for how to set up the toolchain can be found here:

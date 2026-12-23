@@ -11,14 +11,16 @@ set(COMPONENT_SRCS
 "commands.c"
 "terminal.c"
 "mempools.c"
-"log.c"
+"storage/storage_sdspi.c"
+"storage/storage_sdmmc.c"
+"storage/storage_nand.c"
+"storage/storage_spiffs.c"
+"storage/storage_commands.c"
+"storage/lispif_storage_extensions.c"
 "adc.c"
-"ublox.c"
-"nmea.c"
 "utils.c"
 "flash_helper.c"
 "bms.c"
-"log_comm.c"
 "digital_filter.c"
 
 "config/confsrc.c"
@@ -112,6 +114,7 @@ endif()
 
 set(COMPONENT_ADD_INCLUDEDIRS
 "."
+"storage"
 "config"
 "hwconf"
 "hwconf/devkits"

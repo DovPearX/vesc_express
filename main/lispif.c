@@ -23,6 +23,7 @@
 #include "eval_cps.h"
 #include "main.h"
 #include "lispif.h"
+#include "lispif_storage_extensions.h"
 #include "commands.h"
 #include "buffer.h"
 #include "lispbm.h"
@@ -858,6 +859,11 @@ void lispif_stop(void) {
 		lisp_thd_running = false;
 		commands_printf_lisp("Killed eval task as it didn't stop when asked to");
 	}
+	while (storage_zip_active) {
+		vTaskDelay(1);
+	}
+	lispif_storage_close_files();
+
 	if (repl_buffer) {
 		lbm_free(repl_buffer);
 		repl_buffer = 0;

@@ -200,6 +200,9 @@ bool lbm_check_argn_least(lbm_uint argn, lbm_uint n_min);
 */
 bool f_pack_array(lbm_flat_value_t *result, void *data, size_t size);
 
+bool lbm_write_buffer_range(lbm_value *args, lbm_uint argn, const uint8_t **data, size_t *len);
+char *lbm_dec_str_check(lbm_value val);
+
 /**
  * Set LBM Error reason based on the ESP error code.
  *  

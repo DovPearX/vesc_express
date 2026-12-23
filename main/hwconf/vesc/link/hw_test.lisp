@@ -1,4 +1,4 @@
-(print (f-fatinfo)) ; Should show the size and free space
+(print (trap (f-info))) ; Free and total bytes, or an error if no card is mounted
 
 ; Enable CAN
 (gpio-configure 6 'pin-mode-out)
